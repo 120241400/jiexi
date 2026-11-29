@@ -65,7 +65,17 @@
     display:flex; align-items:center; gap:12px;
     height:64px;
   }
-  .logo{ display:flex; align-items:center; gap:9px; font-size:16px; font-weight:700; letter-spacing:.3px; color:#0f172a; }
+  .logo{
+    display:flex; align-items:center; gap:9px;
+    font-size:16px; font-weight:700; letter-spacing:.3px; color:#0f172a;
+    cursor:pointer;
+    padding:6px 8px; margin-left:-8px;
+    border-radius:10px;
+    user-select:none;
+    transition:.2s;
+  }
+  .logo:hover{ background:rgba(255,255,255,.75); box-shadow:0 4px 14px rgba(15,23,42,.10); }
+  .logo:active{ transform:translateY(1px) scale(.99); }
   .logo i{
     width:10px;height:10px;border-radius:50%;
     background:linear-gradient(135deg,var(--accent),var(--accent2));
@@ -177,6 +187,7 @@
   }
   .btn-play:hover{ filter:brightness(1.08); box-shadow:0 10px 26px rgba(59,130,246,.44); }
   .btn-play:active{ transform:translateY(1px) scale(.99); }
+  .btn-play[disabled]{ opacity:.65; cursor:default; }
 
   /* ---------- 小屏 ---------- */
   @media (max-width:760px){
@@ -186,8 +197,8 @@
     main{
       width:calc(100% - 20px);
       padding:12px 0 calc(14px + env(safe-area-inset-bottom));
-      gap:10px;               /* 播放器与控制条之间留一点空隙 */
-      justify-content:center; /* 整体垂直居中 */
+      gap:10px;
+      justify-content:center;
     }
 
     .stage{
@@ -261,7 +272,8 @@
 
 <header class="topbar">
   <div class="wrap">
-    <div class="logo"><i></i>多播放器演示</div>
+    <!-- 点击 LOGO 刷新页面 -->
+    <div class="logo" id="logoBtn" title="点击刷新页面" role="button" tabindex="0"><i></i>多播放器演示</div>
     <div class="top-actions">
       <button type="button" class="ghost-btn" id="helpBtn">使用说明</button>
     </div>
@@ -291,7 +303,7 @@
     </div>
 
     <div class="field field-url">
-      <label for="url">播放地址（留空则播放默认直播）</label>
+      <label for="url">播放地址（留空则播放默认直播；点「立即播放」自动粘贴剪贴板）</label>
       <input type="text" id="url" autocomplete="off" spellcheck="false"
              placeholder="粘贴 m3u8 / mp4 地址，留空则播放默认直播">
     </div>
@@ -305,9 +317,10 @@
 <dialog id="helpDlg">
   <h3>使用说明</h3>
   <ol>
-    <li>页面打开时会自动播放内置的默认直播频道。</li>
-    <li>输入自定义地址后点击播放，即可切换为你想看的视频。</li>
-    <li>把地址清空再点「立即播放」，会回到默认直播。</li>
+    <li>点击左上角 <code>LOGO</code> 可随时刷新页面、回到初始状态。</li>
+    <li>点「立即播放」会先清空输入框，再自动读取你已复制的地址并播放。</li>
+    <li>剪贴板为空或读取被拒时，会回退到默认直播。</li>
+    <li>也可手动粘贴地址后回车，或清空地址再点播放回到默认直播。</li>
   </ol>
   <button type="button" class="btn-play" id="closeHelp">知道了</button>
 </dialog>
@@ -343,6 +356,7 @@
       input   = $("url"),
       frame   = $("player"),
       playBtn = $("playBtn"),
+      logoBtn = $("logoBtn"),
       toastEl = $("toast"),
       helpDlg = $("helpDlg"),
       bgLayer = $("bgLayer");
@@ -350,7 +364,6 @@
   /* ===== 4. 读一次 iframe 的初始 src，作为默认播放的唯一数据源 ===== */
   var DEFAULT_SRC = frame.getAttribute("src");
 
-  /* 根据 base url 反查线路对象（用于同步下拉框） */
   function findRouteByBase(baseUrl) {
     for (var i = 0; i < ROUTES.length; i++) {
       if (baseUrl.indexOf(ROUTES[i].url) === 0) return ROUTES[i];
@@ -377,10 +390,9 @@
     probe.src = BG_PRIMARY;
   })();
 
-  /* ===== 6. 渲染线路下拉框，并同步选中默认线路 ===== */
+  /* ===== 6. 渲染线路下拉框 ===== */
   var frag = document.createDocumentFragment();
   var defaultRoute = findRouteByBase(DEFAULT_SRC);
-
   ROUTES.forEach(function (r) {
     var opt = document.createElement("option");
     opt.value = r.url;
@@ -402,43 +414,81 @@
   }
 
   /* ===== 8. 播放核心 ===== */
-  function play() {
-    var raw = input.value.trim();
-
-    // 未填入地址 → 回到 iframe 的初始 src（默认直播，x5player 自动播放）
+  function loadSrc(raw) {
     if (!raw) {
       frame.src = DEFAULT_SRC;
       if (defaultRoute) select.value = defaultRoute.url;
       toast("正在播放默认直播 · 「" + (defaultRoute ? defaultRoute.name : "默认") + "」");
       return;
     }
-
-    // 补全协议
-    if (!/^https?:\/\//i.test(raw)) {
-      raw = "https://" + raw;
-      input.value = raw;
-    }
-
+    if (!/^https?:\/\//i.test(raw)) raw = "https://" + raw;
+    input.value = raw;
     var base = select.value;
     var name = select.options[select.selectedIndex].text;
-
     frame.src = base + encodeURIComponent(raw);
     toast("正在使用「" + name + "」加载…");
   }
 
-  /* ===== 9. 事件绑定 ===== */
-  playBtn.addEventListener("click", play);
+  /* 读取剪贴板（需用户手势 + HTTPS/localhost） */
+  function readClipboard() {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      return navigator.clipboard.readText();
+    }
+    return Promise.reject(new Error("clipboard unavailable"));
+  }
 
+  /* 是否为可用的播放地址（宽松判断：含 m3u8/mp4 或常见域名） */
+  function looksLikeUrl(txt) {
+    if (!txt) return false;
+    txt = txt.trim();
+    return /^(https?:\/\/|www\.)/i.test(txt) || /\.m3u8|\.mp4|\.flv|\.m3u(\?|$)/i.test(txt);
+  }
+
+  /* 「立即播放」：清空原输入 → 读取剪贴板已复制地址 → 播放 */
+  function playFromClipboardThenPlay() {
+    input.value = "";               // 1) 先清除原填入信息
+    playBtn.disabled = true;
+    var origText = playBtn.textContent;
+    playBtn.textContent = "读取中…";
+
+    readClipboard().then(function (txt) {
+      var val = (txt || "").trim();
+      if (looksLikeUrl(val)) {
+        loadSrc(val);               // 2) 粘贴并播放
+      } else {
+        loadSrc("");                // 剪贴板不是地址 → 回退默认直播
+        toast("剪贴板无有效地址，已播放默认直播");
+      }
+    }).catch(function () {
+      loadSrc("");                  // 读取被拒/不支持 → 回退默认直播
+      toast("无法读取剪贴板，已播放默认直播");
+    }).then(function () {
+      playBtn.disabled = false;
+      playBtn.textContent = origText;
+    });
+  }
+
+  /* ===== 9. 事件绑定 ===== */
+  /* 点击 LOGO 刷新页面 */
+  function refreshPage(e){ if (e) e.preventDefault(); window.location.reload(); }
+  logoBtn.addEventListener("click", refreshPage);
+  logoBtn.addEventListener("keydown", function (e){
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); refreshPage(); }
+  });
+
+  playBtn.addEventListener("click", playFromClipboardThenPlay);
+
+  /* 手动输入后回车，仍可按输入内容播放 */
   input.addEventListener("keydown", function (e) {
     if (e.key === "Enter") {
       e.preventDefault();
-      play();
+      loadSrc(input.value.trim());
       input.blur();
     }
   });
 
   select.addEventListener("change", function () {
-    play();
+    if (input.value.trim()) loadSrc(input.value.trim());
   });
 
   /* ===== 10. 说明弹层 ===== */
